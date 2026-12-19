@@ -73,3 +73,58 @@ export function formatDue(iso: string, today = todayISO()): { label: string; ton
   const [y, m, d] = iso.split('-').map(Number);
   return { label: new Date(y, m - 1, d).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }), tone: 'later' };
 }
+
+export type Cadence = 'none' | 'daily' | 'weekdays' | 'weekly' | 'monthly';
+
+export const CADENCES: { id: Cadence; label: string }[] = [
+  { id: 'none', label: 'Same date for every copy' },
+  { id: 'daily', label: 'Every day' },
+  { id: 'weekdays', label: 'Every weekday (Mon to Fri)' },
+  { id: 'weekly', label: 'Every week' },
+  { id: 'monthly', label: 'Every month' },
+];
+
+function isWeekend(iso: string): boolean {
+  const [y, m, d] = iso.split('-').map(Number);
+  const dow = new Date(y, m - 1, d).getDay();
+  return dow === 0 || dow === 6;
+}
+
+function addMonths(iso: string, n: number): string {
+  const [y, m, d] = iso.split('-').map(Number);
+  const first = new Date(y, m - 1 + n, 1);
+  const last = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
+  return toISO(new Date(first.getFullYear(), first.getMonth(), Math.min(d, last)));
+}
+
+/**
+ * Due date of the i-th copy (0-based) when copies start at `start`.
+ * Monthly keeps the day of month (Jan 31 gives Feb 28, then Mar 31). Weekdays skip Sat/Sun.
+ */
+export function dueAt(start: string | null, cadence: Cadence, i: number): string | null {
+  if (!start) return null;
+  switch (cadence) {
+    case 'none':
+      return start;
+    case 'daily':
+      return addDays(start, i);
+    case 'weekly':
+      return addDays(start, 7 * i);
+    case 'monthly':
+      return addMonths(start, i);
+    case 'weekdays': {
+      let cur = start;
+      while (isWeekend(cur)) cur = addDays(cur, 1);
+      for (let k = 0; k < i; k++) {
+        cur = addDays(cur, 1);
+        while (isWeekend(cur)) cur = addDays(cur, 1);
+      }
+      return cur;
+    }
+  }
+}
+
+export function parseCadence(word: string): Cadence | null {
+  const w = word.toLowerCase();
+  return (['daily', 'weekdays', 'weekly', 'monthly'] as const).find((c) => c === w) ?? null;
+}

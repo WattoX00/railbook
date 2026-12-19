@@ -9,6 +9,8 @@ export type Dialog =
   | { kind: 'tableSettings' }
   | { kind: 'confirm'; title: string; body: string; confirmLabel: string; danger?: boolean; onConfirm: () => void }
   | { kind: 'prompt'; title: string; label: string; initial?: string; confirmLabel: string; onSubmit: (v: string) => void }
+  | { kind: 'repeat'; taskId: string }
+  | { kind: 'bulk' }
   | { kind: 'signOut' };
 
 interface Ui {

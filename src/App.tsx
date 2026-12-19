@@ -94,7 +94,10 @@ function useShortcuts() {
           break;
         case '/':
           e.preventDefault();
-          u.searchRef.current?.focus();
+          if (u.view === 'nodes') {
+            u.setView('all');
+            requestAnimationFrame(() => u.searchRef.current?.focus());
+          } else u.searchRef.current?.focus();
           break;
         case '?':
           e.preventDefault();
@@ -124,6 +127,12 @@ function useShortcuts() {
           break;
         case 's':
           if (sel) s.setStatus(sel.id, NEXT[sel.status]);
+          break;
+        case 'r':
+          if (sel) {
+            e.preventDefault();
+            u.openDialog({ kind: 'repeat', taskId: sel.id });
+          }
           break;
         case 'e':
           if (sel) {

@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { Table, Task } from '../types';
-import { parseCapture } from './capture';
-import { addDays, parseDateWord } from './dates';
+import { parseBulk, parseCapture } from './capture';
+import { addDays, dueAt, parseDateWord } from './dates';
+import { applyBulk, applyCapture, repeatTask, repeatTitle, resetChecklist, stripNumber } from './create';
 import { parseGhInput, findSeqs, sameLink } from './github';
-import { selectView, wouldCycle, isBlocked, taskMap, taskProgress } from './graph';
+import { chainRows, searchTable, selectView, wouldCycle, isBlocked, taskMap, taskProgress } from './graph';
 import { checklistCounts, toggleChecklistItem } from './md';
 import { mergeTable, mergeWorkspace } from './merge';
 import { commitMessage } from './sync';
@@ -53,7 +54,7 @@ describe('capture', () => {
   const today = '2026-12-18';
   it('extracts nodes, date, blockers and doing', () => {
     const c = parseCapture('Fix login redirect #auth #web @tomorrow ^T-12 !', today);
-    expect(c).toEqual({ title: 'Fix login redirect', nodes: ['auth', 'web'], due: '2026-12-19', blockedBy: [12], doing: true });
+    expect(c).toEqual({ title: 'Fix login redirect', nodes: ['auth', 'web'], due: '2026-12-19', blockedBy: [12], afterPrev: false, doing: true, repeat: 1, cadence: 'none' });
   });
   it('keeps unparseable tokens in the title', () => {
     const c = parseCapture('email @bob about #1 priority @whenever', today);
@@ -186,5 +187,182 @@ describe('commit message', () => {
       tasks: [task({ id: 'a', seq: 1, status: 'done', updatedAt: T0 + 1 }), task({ id: 'b', seq: 2, title: 'changed', updatedAt: T0 + 1 }), task({ id: 'c', seq: 3 })],
     });
     expect(commitMessage([{ name: 'P', prev, next }], [])).toBe('railbook: P: +1 task, 1 done, 1 edited');
+  });
+});
+
+describe('repeat dates', () => {
+  it('steps daily, weekly, weekdays and monthly', () => {
+    expect(dueAt('2026-12-30', 'daily', 3)).toBe('2027-01-02');
+    expect(dueAt('2026-12-18', 'weekly', 2)).toBe('2027-01-01');
+    expect(dueAt(null, 'daily', 2)).toBeNull();
+    expect(dueAt('2026-12-18', 'none', 5)).toBe('2026-12-18');
+    // Fri 18 Dec: next weekdays are Mon 21, Tue 22 ...
+    expect(dueAt('2026-12-18', 'weekdays', 0)).toBe('2026-12-18');
+    expect(dueAt('2026-12-18', 'weekdays', 1)).toBe('2026-12-21');
+    expect(dueAt('2026-12-18', 'weekdays', 6)).toBe('2026-12-28');
+    // a weekend start moves to Monday
+    expect(dueAt('2026-12-19', 'weekdays', 0)).toBe('2026-12-21');
+    // month ends do not drift
+    expect(dueAt('2027-01-31', 'monthly', 1)).toBe('2027-02-28');
+    expect(dueAt('2027-01-31', 'monthly', 2)).toBe('2027-03-31');
+  });
+});
+
+describe('repeat capture', () => {
+  const today = '2026-12-18';
+  it('parses *N, ~cadence and ^^', () => {
+    const c = parseCapture('Daily review *30 ~daily @today ^^', today);
+    expect(c).toMatchObject({ title: 'Daily review', repeat: 30, cadence: 'daily', due: today, afterPrev: true });
+    expect(parseCapture('cost is *3x or ~soon', today).title).toBe('cost is *3x or ~soon');
+    expect(parseCapture('x *9999', today).repeat).toBe(200);
+  });
+  it('titles the copies', () => {
+    expect(repeatTitle('Daily review', 3, 30)).toBe('Daily review (3/30)');
+    expect(repeatTitle('Day {n} of {total}', 3, 30)).toBe('Day 3 of 30');
+    expect(repeatTitle('Copy', 2, null)).toBe('Copy (2)');
+    expect(resetChecklist('- [x] a\n  1. [X] b\n- [ ] c\n`[x]` stays')).toBe('- [ ] a\n  1. [ ] b\n- [ ] c\n`[x]` stays');
+  });
+  it('does not stack numbers when repeating a numbered copy', () => {
+    expect(stripNumber('Daily review (3/30)')).toBe('Daily review');
+    expect(stripNumber('Stretch (2)')).toBe('Stretch');
+    expect(stripNumber('Plan (draft)')).toBe('Plan (draft)');
+    expect(stripNumber('(5)')).toBe('(5)');
+    const src = task({ id: 's', seq: 1, title: 'Daily review (1/30)' });
+    const r = repeatTask(table({ nextSeq: 2, tasks: [src] }), 's', { count: 2, cadence: 'none', start: null, numbered: true, lock: false }, T0)!;
+    expect(r.created.map((x) => x.title)).toEqual(['Daily review (2)', 'Daily review (3)']);
+  });
+  it('creates 30 daily copies with bumped numbers and dates', () => {
+    const t = table({ nextSeq: 4, tasks: [task({ id: 'a', seq: 3 })] });
+    const r = applyCapture(t, 'Daily review #ops *30 ~daily @2026-12-18', {}, '- [ ] check inbox', T0)!;
+    expect(r.created).toHaveLength(30);
+    expect(r.created[0]).toMatchObject({ seq: 4, title: 'Daily review (1/30)', due: '2026-12-18', body: '- [ ] check inbox' });
+    expect(r.created[29]).toMatchObject({ seq: 33, title: 'Daily review (30/30)', due: '2027-01-16' });
+    expect(r.table.nextSeq).toBe(34);
+    expect(r.table.nodes.map((n) => n.name)).toEqual(['ops']);
+    expect(r.created.every((x) => x.blockedBy.length === 0)).toBe(true);
+  });
+  it('^^ locks each copy behind the one before, the first behind the latest task', () => {
+    const t = table({ nextSeq: 4, tasks: [task({ id: 'a', seq: 3 })] });
+    const r = applyCapture(t, 'Step {n} *3 ^^', {}, '', T0)!;
+    expect(r.created[0].blockedBy).toEqual(['a']);
+    expect(r.created[1].blockedBy).toEqual([r.created[0].id]);
+    expect(r.created[2].blockedBy).toEqual([r.created[1].id]);
+    expect(r.created.map((x) => x.title)).toEqual(['Step 1', 'Step 2', 'Step 3']);
+  });
+  it('repeats an existing task, with its description reset and an optional lock', () => {
+    const src = task({ id: 's', seq: 1, title: 'Stretch', body: '- [x] neck\n- [x] back', nodeIds: ['n1'], due: '2026-12-18' });
+    const t = table({ nextSeq: 2, tasks: [src] });
+    const r = repeatTask(t, 's', { count: 3, cadence: 'daily', start: '2026-12-19', numbered: true, lock: true }, T0)!;
+    expect(r.created.map((x) => [x.seq, x.title, x.due])).toEqual([
+      [2, 'Stretch (2)', '2026-12-19'],
+      [3, 'Stretch (3)', '2026-12-20'],
+      [4, 'Stretch (4)', '2026-12-21'],
+    ]);
+    expect(r.created[0].body).toBe('- [ ] neck\n- [ ] back');
+    expect(r.created[0].nodeIds).toEqual(['n1']);
+    expect(r.created[0].blockedBy).toEqual(['s']);
+    expect(r.created[2].blockedBy).toEqual([r.created[1].id]);
+    const free = repeatTask(t, 's', { count: 2, cadence: 'none', start: null, numbered: false, lock: false }, T0)!;
+    expect(free.created.every((x) => x.blockedBy.length === 0 && x.title === 'Stretch' && x.due === null)).toBe(true);
+  });
+});
+
+describe('bulk add', () => {
+  const text = `# Release plan
+- Write changelog #docs @tomorrow
+  - [ ] list features
+  - [ ] list fixes
+
+  Remember the breaking change.
+2. Tag the release ^^ !
+- [ ] Announce #docs ^^
+
+Backups *3 ~weekly @2026-12-21`;
+  it('splits lines and attaches indented lines as the description', () => {
+    const rows = parseBulk(text);
+    expect(rows.map((r) => r.line)).toEqual(['Write changelog #docs @tomorrow', 'Tag the release ^^ !', 'Announce #docs ^^', 'Backups *3 ~weekly @2026-12-21']);
+    expect(rows[0].body).toBe('- [ ] list features\n- [ ] list fixes\n\nRemember the breaking change.');
+    expect(rows[1].body).toBe('');
+  });
+  it('lets later lines refer to earlier ones', () => {
+    const r = applyBulk(table(), text, {}, T0);
+    expect(r.created.map((t) => [t.seq, t.title])).toEqual([
+      [1, 'Write changelog'],
+      [2, 'Tag the release'],
+      [3, 'Announce'],
+      [4, 'Backups (1/3)'],
+      [5, 'Backups (2/3)'],
+      [6, 'Backups (3/3)'],
+    ]);
+    expect(r.created[1].blockedBy).toEqual([r.created[0].id]);
+    expect(r.created[1].status).toBe('doing');
+    expect(r.created[2].blockedBy).toEqual([r.created[1].id]);
+    expect(r.created[5].due).toBe('2027-01-04');
+    expect(r.table.nodes.map((n) => n.name)).toEqual(['docs']);
+  });
+});
+
+describe('All open ordering', () => {
+  const today = '2026-12-18';
+  it('sorts by due date and keeps a blocked task under its blocker', () => {
+    const t = table({
+      tasks: [
+        task({ id: 'a', seq: 1, due: '2026-12-25' }),
+        task({ id: 'b', seq: 2, due: '2026-12-20' }),
+        task({ id: 'c', seq: 3, due: '2026-12-19', blockedBy: ['a'] }), // due early but waits for a
+        task({ id: 'd', seq: 4 }),
+        task({ id: 'e', seq: 5, blockedBy: ['c'] }),
+        task({ id: 'f', seq: 6, due: '2026-12-10' }),
+      ],
+    });
+    const rows = chainRows(t.tasks, taskMap(t), today);
+    // the a -> c -> e chain sorts by its earliest date (19th), so before b (20th)
+    expect(rows.map((r) => r.task.id)).toEqual(['f', 'a', 'c', 'e', 'b', 'd']);
+    expect(rows.map((r) => r.group)).toEqual(['overdue', 'week', 'week', 'week', 'week', 'none']);
+    const flags = Object.fromEntries(rows.map((r) => [r.task.id, [r.joinUp, r.joinDown]]));
+    expect(flags).toMatchObject({ a: [false, true], c: [true, true], e: [true, false], b: [false, false] });
+  });
+  it('ignores finished blockers and blockers that are not in the list', () => {
+    const t = table({
+      tasks: [task({ id: 'a', seq: 1, status: 'done' }), task({ id: 'b', seq: 2, blockedBy: ['a'], due: '2026-12-19' }), task({ id: 'c', seq: 3, blockedBy: ['zzz'] })],
+    });
+    const open = t.tasks.filter((x) => x.status !== 'done');
+    const rows = chainRows(open, taskMap(t), today);
+    expect(rows.every((r) => !r.joinUp && !r.branch)).toBe(true);
+  });
+  it('puts a second child of a branch slightly apart', () => {
+    const t = table({ tasks: [task({ id: 'a', seq: 1 }), task({ id: 'b', seq: 2, blockedBy: ['a'] }), task({ id: 'c', seq: 3, blockedBy: ['a'] })] });
+    const rows = chainRows(t.tasks, taskMap(t), today);
+    expect(rows.map((r) => [r.task.id, r.joinUp, r.branch])).toEqual([
+      ['a', false, false],
+      ['b', true, false],
+      ['c', false, true],
+    ]);
+  });
+});
+
+describe('search', () => {
+  const t = table({
+    nodes: [{ id: 'n1', name: 'payments', color: 0, links: [], updatedAt: T0 }],
+    tasks: [
+      task({ id: 'a', seq: 1, title: 'Refund flow', nodeIds: ['n1'], status: 'done', doneAt: T0 }),
+      task({ id: 'b', seq: 2, title: 'Invoice PDF', body: 'uses the refund template' }),
+      task({ id: 'c', seq: 3, title: 'Unrelated', due: '2027-02-01' }),
+      task({ id: 'd', seq: 4, title: 'Notes', notes: [{ id: 'x', text: 'ask finance', at: T0 }] }),
+    ],
+  });
+  it('finds done tasks, bodies, notes, node names and ids; open first', () => {
+    expect(searchTable(t, 'refund').map((x) => x.id)).toEqual(['b', 'a']);
+    expect(searchTable(t, 'payments').map((x) => x.id)).toEqual(['a']);
+    expect(searchTable(t, 'finance').map((x) => x.id)).toEqual(['d']);
+    expect(searchTable(t, 't-3').map((x) => x.id)).toEqual(['c']);
+    expect(searchTable(t, '2027-02').map((x) => x.id)).toEqual(['c']);
+    expect(searchTable(t, 'refund template').map((x) => x.id)).toEqual(['b']);
+    expect(searchTable(t, '   ')).toEqual([]);
+  });
+  it('ignores the current view and node filter', () => {
+    const o = { nodeFilter: 'n1', includeConnected: false, search: 'invoice', today: '2026-12-18' };
+    expect(selectView(t, 'today', o).map((x) => x.id)).toEqual(['b']);
+    expect(selectView(t, 'done', o).map((x) => x.id)).toEqual(['b']);
   });
 });

@@ -24,6 +24,9 @@ export interface NodeItem {
   color: number;
   /** ids of connected nodes (kept symmetric) */
   links: string[];
+  /** position in the Nodes graph (0..640, 0..420); unset = automatic layout */
+  x?: number;
+  y?: number;
   updatedAt: number;
 }
 

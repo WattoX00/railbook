@@ -6,7 +6,7 @@ import { useStore } from '../store';
 import { useUi } from '../ui';
 import { LANE_COLORS, type Status, type Task } from '../types';
 import { GitPanel } from './GitPanel';
-import { IconBack, IconLock, IconNote, IconTrash, IconX } from './Icons';
+import { IconBack, IconCopy, IconLock, IconNote, IconTrash, IconX } from './Icons';
 import { MarkdownEditor, MarkdownView } from './Markdown';
 import { Picker } from './Picker';
 import { StatusDot } from './TaskList';
@@ -68,6 +68,9 @@ export function TaskDetail({ task }: { task: Task }) {
           </span>
         )}
         <span className="grow" />
+        <button className="btn small ghost" onClick={() => openDialog({ kind: 'repeat', taskId: task.id })} title="Make copies of this task (r)">
+          <IconCopy width={14} height={14} /> Repeat
+        </button>
         <button
           className="icon-btn danger"
           aria-label="Delete task"

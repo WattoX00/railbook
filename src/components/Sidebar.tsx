@@ -113,6 +113,15 @@ export function TableMenu() {
             role="menuitem"
             onClick={() => {
               setOpen(false);
+              openDialog({ kind: 'bulk' });
+            }}
+          >
+            Bulk add tasks
+          </button>
+          <button
+            role="menuitem"
+            onClick={() => {
+              setOpen(false);
               openDialog({ kind: 'tableSettings' });
             }}
           >

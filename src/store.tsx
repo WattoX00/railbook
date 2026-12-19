@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { LANE_COLORS, type GhLink, type NodeItem, type Session, type Status, type Table, type Task } from './types';
-import { parseCapture } from './lib/capture';
+import { applyBulk, applyCapture, repeatTask, type RepeatOptions } from './lib/create';
 import { todayISO } from './lib/dates';
 import { wouldCycle } from './lib/graph';
 import { GhError } from './lib/github';
@@ -82,10 +82,8 @@ export interface SyncState {
 
 export interface TaskPatch extends Partial<Omit<Task, 'id' | 'seq' | 'createdAt'>> {}
 
-export interface CaptureDefaults {
-  nodeId?: string | null;
-  due?: string | null;
-}
+export type { CaptureDefaults } from './lib/create';
+import type { CaptureDefaults } from './lib/create';
 
 interface Store {
   tables: Table[];
@@ -103,8 +101,14 @@ interface Store {
   updateNode: (id: string, patch: Partial<Pick<NodeItem, 'name' | 'color'>>) => void;
   toggleNodeLink: (a: string, b: string) => void;
   deleteNode: (id: string) => void;
+  setNodePositions: (pos: Record<string, { x: number; y: number }>) => void;
+  resetNodeLayout: () => void;
 
-  capture: (input: string, defaults?: CaptureDefaults) => Task | null;
+  /** one line of capture syntax; may create several tasks (*30). Returns what was created. */
+  capture: (input: string, defaults?: CaptureDefaults) => Task[];
+  /** many lines at once, indented lines become descriptions */
+  bulkAdd: (text: string, defaults?: CaptureDefaults) => Task[];
+  repeat: (taskId: string, opts: RepeatOptions) => Task[];
   updateTask: (id: string, patch: TaskPatch) => void;
   setStatus: (id: string, status: Status) => void;
   deleteTask: (id: string) => void;
@@ -156,6 +160,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }, 250);
     return () => clearTimeout(id);
   }, [data]);
+
+  // The debounce above must never lose an edit: write immediately when the page is hidden or closed.
+  useEffect(() => {
+    const flush = () => void saveData(dataRef.current);
+    const onVis = () => document.visibilityState === 'hidden' && flush();
+    window.addEventListener('pagehide', flush);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, []);
 
   useEffect(() => {
     savePrefs(prefs);
@@ -279,49 +295,62 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     [inTable],
   );
 
+  const setNodePositions = useCallback(
+    (pos: Record<string, { x: number; y: number }>) =>
+      inTable((t) => {
+        const now = Date.now();
+        return {
+          ...t,
+          nodes: t.nodes.map((n) => {
+            const p = pos[n.id];
+            return p ? { ...n, x: Math.round(p.x), y: Math.round(p.y), updatedAt: now } : n;
+          }),
+        };
+      }),
+    [inTable],
+  );
+
+  const resetNodeLayout = useCallback(
+    () =>
+      inTable((t) => {
+        const now = Date.now();
+        return {
+          ...t,
+          nodes: t.nodes.map((n) => {
+            if (n.x === undefined && n.y === undefined) return n;
+            const { x: _x, y: _y, ...rest } = n;
+            return { ...rest, updatedAt: now };
+          }),
+        };
+      }),
+    [inTable],
+  );
+
   // ---------- tasks ----------
 
-  const capture = useCallback(
-    (input: string, defaults: CaptureDefaults = {}): Task | null => {
+  const commitCreated = useCallback(
+    (build: (t: Table) => { table: Table; created: Task[] } | null): Task[] => {
       const cur = dataRef.current.tables.find((t) => t.id === tid);
-      if (!cur) return null;
-      const parsed = parseCapture(input);
-      if (!parsed.title) return null;
-      const now = Date.now();
-      const nodes = [...cur.nodes];
-      const nodeIds: string[] = defaults.nodeId ? [defaults.nodeId] : [];
-      for (const name of parsed.nodes) {
-        const key = name.toLowerCase();
-        let node = nodes.find((n) => n.name.toLowerCase() === key);
-        if (!node) {
-          node = { id: uid(), name, color: nodes.length % LANE_COLORS.length, links: [], updatedAt: now };
-          nodes.push(node);
-        }
-        if (!nodeIds.includes(node.id)) nodeIds.push(node.id);
-      }
-      const blockedBy = parsed.blockedBy
-        .map((n) => cur.tasks.find((t) => t.seq === n)?.id)
-        .filter((x): x is string => !!x);
-      const task: Task = {
-        id: uid(),
-        seq: cur.nextSeq,
-        title: parsed.title,
-        body: '',
-        status: parsed.doing ? 'doing' : 'todo',
-        nodeIds,
-        due: parsed.due ?? defaults.due ?? null,
-        blockedBy,
-        gh: [],
-        notes: [],
-        createdAt: now,
-        updatedAt: now,
-        doneAt: null,
-      };
-      withTable(cur.id, (t) => ({ ...t, nodes, tasks: [...t.tasks, task], nextSeq: t.nextSeq + 1 }));
-      return task;
+      if (!cur) return [];
+      const res = build(cur);
+      if (!res || !res.created.length) return [];
+      withTable(cur.id, () => res.table);
+      return res.created;
     },
     [tid, withTable],
   );
+
+  const capture = useCallback(
+    (input: string, defaults: CaptureDefaults = {}): Task[] => commitCreated((t) => applyCapture(t, input, defaults)),
+    [commitCreated],
+  );
+
+  const bulkAdd = useCallback(
+    (text: string, defaults: CaptureDefaults = {}): Task[] => commitCreated((t) => applyBulk(t, text, defaults)),
+    [commitCreated],
+  );
+
+  const repeat = useCallback((taskId: string, opts: RepeatOptions): Task[] => commitCreated((t) => repeatTask(t, taskId, opts)), [commitCreated]);
 
   const updateTask = useCallback((id: string, patch: TaskPatch) => inTable((t) => patchTask(t, id, patch)), [inTable]);
 
@@ -598,7 +627,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     updateNode,
     toggleNodeLink,
     deleteNode,
+    setNodePositions,
+    resetNodeLayout,
     capture,
+    bulkAdd,
+    repeat,
     updateTask,
     setStatus,
     deleteTask,

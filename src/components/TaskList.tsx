@@ -1,6 +1,6 @@
 import { useEffect, useMemo } from 'react';
-import { formatDue } from '../lib/dates';
-import { isBlocked, openBlockers, taskMap, taskProgress } from '../lib/graph';
+import { formatDue, todayISO } from '../lib/dates';
+import { chainRows, GROUP_LABEL, isBlocked, openBlockers, taskMap, taskProgress, type GroupId } from '../lib/graph';
 import { loadStatus, peekStatus, useStatusTick } from '../lib/useGh';
 import { useStore } from '../store';
 import { useUi } from '../ui';
@@ -21,7 +21,18 @@ export function StatusDot({ task, blocked, small }: { task: Task; blocked: boole
 
 const GH_ICON = { pr: IconPR, issue: IconIssue, commit: IconCommit, branch: IconBranch } as const;
 
-function Row({ task, index, count }: { task: Task; index: number; count: number }) {
+interface RowProps {
+  task: Task;
+  /** rail line stops at the top / bottom of this row */
+  first: boolean;
+  last: boolean;
+  /** waits for a task further up, not the row above: nudged to the right */
+  branch?: boolean;
+  /** search results: show the status as text */
+  showStatus?: boolean;
+}
+
+function Row({ task, first, last, branch, showStatus }: RowProps) {
   const { table, setStatus } = useStore();
   const { selectedId, openDetail, detailOpen, visible } = useUi();
   useStatusTick();
@@ -32,14 +43,12 @@ function Row({ task, index, count }: { task: Task; index: number; count: number 
   const nodes = task.nodeIds.map((id) => table.nodes.find((n) => n.id === id)).filter((n) => !!n);
   const lane = nodes[0] ? LANE_COLORS[nodes[0].color % LANE_COLORS.length] : 'var(--rail)';
   const due = task.due ? formatDue(task.due) : null;
-  const first = index === 0;
-  const last = index === count - 1;
   const selected = selectedId === task.id;
   void visible;
 
   return (
     <li
-      className={`row-item${selected ? ' selected' : ''}${task.status === 'done' ? ' is-done' : ''}${first ? ' first' : ''}${last ? ' last' : ''}`}
+      className={`row-item${selected ? ' selected' : ''}${task.status === 'done' ? ' is-done' : ''}${first ? ' first' : ''}${last ? ' last' : ''}${branch ? ' branch' : ''}`}
       style={{ ['--lane' as string]: lane }}
       data-task={task.id}
     >
@@ -62,6 +71,7 @@ function Row({ task, index, count }: { task: Task; index: number; count: number 
               {n!.name}
             </span>
           ))}
+          {showStatus && <span className={`mini-chip status-${task.status}`}>{task.status === 'todo' ? 'to do' : task.status}</span>}
           {due && task.status !== 'done' && <span className={`due due-${due.tone}`}>{due.label}</span>}
           {blocked && (
             <span className="mini-chip warn" title={open.map((b) => `T-${b.seq} ${b.title}`).join('\n')}>
@@ -98,6 +108,9 @@ export function TaskList() {
   const { table, session, prefs, setPrefs } = useStore();
   const { view, visible, nodeFilter, setNodeFilter, search, setSearch, searchRef, focusCapture } = useUi();
   const filterNode = table.nodes.find((n) => n.id === nodeFilter);
+  const searching = search.trim().length > 0;
+  const byId = useMemo(() => taskMap(table), [table]);
+  const chains = useMemo(() => (view === 'all' && !searching ? chainRows(visible, byId, todayISO()) : null), [view, searching, visible, byId]);
 
   // Fetch live status for linked PRs/commits of the tasks on screen (cached for a few minutes).
   useEffect(() => {
@@ -117,15 +130,26 @@ export function TaskList() {
     done: ['Nothing finished yet', 'Completed tasks are listed here, newest first.'],
   };
 
-  const doneNote = view === 'done' ? 'Newest first' : view === 'today' ? 'Doing, overdue and due today' : '';
+  const doneNote =
+    view === 'done'
+      ? 'Newest first'
+      : view === 'today'
+        ? 'Doing, overdue and due today'
+        : view === 'all'
+          ? 'By due date. Tasks that wait for another sit right under it'
+          : '';
 
   return (
     <section className="list-pane" aria-label={TITLES[view]}>
       <div className="list-head">
         <h1>
-          {TITLES[view]} <span className="count">{visible.length}</span>
+          {searching ? 'Search' : TITLES[view]} <span className="count">{visible.length}</span>
         </h1>
-        {doneNote && <span className="muted small hide-narrow">{doneNote}</span>}
+        {searching ? (
+          <span className="muted small hide-narrow">Every task in this table, finished ones too</span>
+        ) : (
+          doneNote && <span className="muted small hide-narrow">{doneNote}</span>
+        )}
         <span className="grow" />
         <label className="search">
           <IconSearch width={14} height={14} />
@@ -138,7 +162,7 @@ export function TaskList() {
         </label>
       </div>
 
-      {filterNode && (
+      {filterNode && !searching && (
         <div className="filter-bar">
           <span className="node-chip big">
             <span className="dot" style={{ background: LANE_COLORS[filterNode.color % LANE_COLORS.length] }} />
@@ -167,12 +191,31 @@ export function TaskList() {
           )}
         </div>
       ) : (
-        <ol className="rows">
-          {visible.map((t, i) => (
-            <Row key={t.id} task={t} index={i} count={visible.length} />
-          ))}
+        <ol className={`rows${searching ? ' flat' : ''}`}>
+          {searching &&
+            visible.map((t) => <Row key={t.id} task={t} first last showStatus />)}
+          {!searching &&
+            chains &&
+            chains.map((r, i) => (
+              <GroupedRow key={r.task.id} row={r} head={i === 0 || chains[i - 1].group !== r.group ? r.group : null} count={chains.filter((x) => x.group === r.group).length} />
+            ))}
+          {!searching && !chains && visible.map((t, i) => <Row key={t.id} task={t} first={i === 0} last={i === visible.length - 1} />)}
         </ol>
       )}
     </section>
+  );
+}
+
+function GroupedRow({ row, head, count }: { row: ReturnType<typeof chainRows>[number]; head: GroupId | null; count: number }) {
+  return (
+    <>
+      {head && (
+        <li className={`group-h g-${head}`} aria-hidden={false}>
+          <h2>{GROUP_LABEL[head]}</h2>
+          <span className="count">{count}</span>
+        </li>
+      )}
+      <Row task={row.task} first={!row.joinUp} last={!row.joinDown} branch={row.branch} />
+    </>
   );
 }

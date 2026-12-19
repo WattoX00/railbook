@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { nodeProgress, selectView } from '../lib/graph';
+import { clamp } from '../lib/util';
 import { useStore } from '../store';
 import { useUi } from '../ui';
 import { LANE_COLORS, type NodeItem } from '../types';
@@ -7,6 +8,9 @@ import { IconPlus, IconTrash } from './Icons';
 
 const W = 640;
 const H = 420;
+const PAD_X = 40;
+const PAD_TOP = 40;
+const PAD_BOTTOM = 52; // room for the label under a node
 
 function layout(nodes: NodeItem[]): Map<string, { x: number; y: number }> {
   const pos = new Map<string, { x: number; y: number }>();
@@ -24,14 +28,94 @@ function layout(nodes: NodeItem[]): Map<string, { x: number; y: number }> {
 }
 
 export function NodesView() {
-  const { table, addNode, updateNode, toggleNodeLink, deleteNode } = useStore();
+  const { table, addNode, updateNode, toggleNodeLink, deleteNode, setNodePositions, resetNodeLayout } = useStore();
   const { openDialog, setNodeFilter, setView, openDetail } = useUi();
   const [selId, setSelId] = useState<string | null>(null);
   const [name, setName] = useState('');
 
   const nodes = table.nodes;
   const sel = nodes.find((n) => n.id === selId) ?? null;
-  const pos = useMemo(() => layout(nodes), [nodes]);
+  const svgRef = useRef<SVGSVGElement>(null);
+  const [drag, setDrag] = useState<{ id: string; x: number; y: number } | null>(null);
+  const dragRef = useRef<{ id: string; x: number; y: number } | null>(null);
+  const gesture = useRef<{ id: string; sx: number; sy: number; ox: number; oy: number; moved: boolean } | null>(null);
+
+  const auto = useMemo(() => layout(nodes), [nodes]);
+  // a node uses its saved spot, or the automatic circle slot until it is first moved
+  const pos = useMemo(() => {
+    const m = new Map<string, { x: number; y: number }>();
+    for (const n of nodes) {
+      const a = auto.get(n.id)!;
+      m.set(n.id, drag?.id === n.id ? { x: drag.x, y: drag.y } : { x: n.x ?? a.x, y: n.y ?? a.y });
+    }
+    return m;
+  }, [nodes, auto, drag]);
+  const customLayout = nodes.some((n) => n.x !== undefined);
+
+  const place = (x: number, y: number) => ({ x: clamp(x, PAD_X, W - PAD_X), y: clamp(y, PAD_TOP, H - PAD_BOTTOM) });
+
+  /** Saves a new spot for one node. The other nodes are pinned where they are, so adding a node later does not reshuffle them. */
+  const commit = (id: string, x: number, y: number) => {
+    const all: Record<string, { x: number; y: number }> = {};
+    for (const n of nodes) {
+      if (n.id === id) all[id] = { x, y };
+      else if (n.x === undefined) all[n.id] = auto.get(n.id)!;
+    }
+    setNodePositions(all);
+  };
+
+  const toSvg = (e: { clientX: number; clientY: number }) => {
+    const svg = svgRef.current!;
+    const pt = svg.createSVGPoint();
+    pt.x = e.clientX;
+    pt.y = e.clientY;
+    return pt.matrixTransform(svg.getScreenCTM()!.inverse());
+  };
+
+  const onDown = (e: PointerEvent<SVGGElement>, id: string) => {
+    if (e.button !== 0) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const p = toSvg(e);
+    const cur = pos.get(id)!;
+    gesture.current = { id, sx: e.clientX, sy: e.clientY, ox: cur.x - p.x, oy: cur.y - p.y, moved: false };
+  };
+  const onMove = (e: PointerEvent<SVGGElement>) => {
+    const g = gesture.current;
+    if (!g) return;
+    if (!g.moved) {
+      if (Math.hypot(e.clientX - g.sx, e.clientY - g.sy) < 5) return; // a tap, not a drag
+      g.moved = true;
+      setSelId(g.id);
+    }
+    const p = toSvg(e);
+    const next = { id: g.id, ...place(p.x + g.ox, p.y + g.oy) };
+    dragRef.current = next;
+    setDrag(next);
+  };
+  const onUp = (id: string) => {
+    const g = gesture.current;
+    gesture.current = null;
+    if (!g) return;
+    if (g.moved && dragRef.current) commit(id, dragRef.current.x, dragRef.current.y);
+    else setSelId((cur) => (cur === id ? null : id));
+    dragRef.current = null;
+    setDrag(null);
+  };
+  const onKey = (e: KeyboardEvent<SVGGElement>, id: string) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      setSelId((cur) => (cur === id ? null : id));
+      return;
+    }
+    const step = e.shiftKey ? 40 : 12;
+    const d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+    if (!d) return;
+    e.preventDefault();
+    const cur = pos.get(id)!;
+    const next = place(cur.x + d[0], cur.y + d[1]);
+    commit(id, next.x, next.y);
+  };
+
   const edges = useMemo(() => {
     const out: [string, string][] = [];
     for (const n of nodes) for (const l of n.links) if (n.id < l && pos.has(l)) out.push([n.id, l]);
@@ -48,6 +132,11 @@ export function NodesView() {
           Nodes <span className="count">{nodes.length}</span>
         </h1>
         <span className="grow" />
+        {customLayout && (
+          <button className="btn small ghost" onClick={resetNodeLayout} title="Put the nodes back in an even circle">
+            Reset layout
+          </button>
+        )}
         <form
           className="row inline"
           onSubmit={(e) => {
@@ -72,14 +161,16 @@ export function NodesView() {
       ) : (
         <>
           <figure className="graph">
-            <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Graph of ${nodes.length} nodes and how they connect`}>
+            <svg ref={svgRef} viewBox={`0 0 ${W} ${H}`} role="group" aria-label={`Graph of ${nodes.length} nodes and how they connect`}>
               {edges.map(([a, b]) => {
                 const p = pos.get(a)!;
                 const q = pos.get(b)!;
                 const hot = sel && (sel.id === a || sel.id === b);
                 return <line key={a + b} x1={p.x} y1={p.y} x2={q.x} y2={q.y} className={`edge${hot ? ' hot' : ''}`} />;
               })}
-              {nodes.map((n) => {
+              {[...nodes]
+                .sort((a, b) => Number(a.id === (drag?.id ?? sel?.id)) - Number(b.id === (drag?.id ?? sel?.id)))
+                .map((n) => {
                 const p = pos.get(n.id)!;
                 const prog = nodeProgress(n, table);
                 const r = 24 + Math.min(14, prog.total * 2);
@@ -90,18 +181,20 @@ export function NodesView() {
                   <g
                     key={n.id}
                     transform={`translate(${p.x} ${p.y})`}
-                    className={`gnode${isSel ? ' sel' : ''}`}
+                    className={`gnode${isSel ? ' sel' : ''}${drag?.id === n.id ? ' dragging' : ''}`}
                     tabIndex={0}
                     role="button"
-                    aria-label={`${n.name}: ${prog.done} of ${prog.total} tasks done`}
+                    aria-label={`${n.name}: ${prog.done} of ${prog.total} tasks done. Arrow keys move it.`}
                     aria-pressed={isSel}
-                    onClick={() => setSelId(isSel ? null : n.id)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        setSelId(isSel ? null : n.id);
-                      }
+                    onPointerDown={(e) => onDown(e, n.id)}
+                    onPointerMove={onMove}
+                    onPointerUp={() => onUp(n.id)}
+                    onPointerCancel={() => {
+                      gesture.current = null;
+                      dragRef.current = null;
+                      setDrag(null);
                     }}
+                    onKeyDown={(e) => onKey(e, n.id)}
                   >
                     <circle r={r + 5} className="ring-track" />
                     <circle r={r + 5} className="ring" stroke={color} strokeDasharray={`${C * prog.ratio} ${C}`} transform="rotate(-90)" />
@@ -116,7 +209,9 @@ export function NodesView() {
                 );
               })}
             </svg>
-            <figcaption className="muted small">Ring = share of done tasks. Select a node to rename it or connect it to others.</figcaption>
+            <figcaption className="muted small">
+              Drag a node to move it, or focus it and use the arrow keys (Shift for bigger steps). The ring shows how many of its tasks are done. Select a node to rename it or connect it to others.
+            </figcaption>
           </figure>
 
           {sel ? (
