@@ -1,105 +1,77 @@
 # Railbook
 
-A developer to-do list that lives in the browser and saves to a private GitHub repo. It is a static site (Vite, React, TypeScript), so GitHub Pages can host it.
+A local-first developer to-do list that lives in your browser and syncs to a private GitHub repository. Built as a static site (Vite, React, TypeScript) ready for GitHub Pages.
 
-## Deploy to GitHub Pages
+> [!IMPORTANT]
+> **Manual Saving Required:** Edits save locally to your browser immediately (allowing offline use), **but nothing syncs to GitHub until you press Save or `Ctrl/⌘ + S`.** Always save before closing your tab. (If multiple devices save out of sync, Railbook automatically merges changes task-by-task, with the newest edit winning.)
 
-1. Create a new repository for the app and push this folder to its `main` branch.
-2. In the repo go to **Settings → Pages** and set **Source** to **GitHub Actions**.
-3. The workflow in `.github/workflows/deploy.yml` runs the tests, builds, and publishes. Your app appears at `https://<you>.github.io/<repo>/`.
+---
 
-Asset paths are relative, so no repo name needs to be configured.
+## Setup & Authentication
 
-## Create the data repo and token
+Railbook stores your tasks as plain JSON files (`railbook/index.json` and `railbook/tables/<id>.json`) inside a private GitHub repository.
 
-1. Make a separate **private** repository for your data (empty is fine). Do not reuse the app's public repo.
-2. Create a [fine-grained token](https://github.com/settings/personal-access-tokens/new):
-   - **Repository access:** only the data repo, plus any code repos you want to link to tasks.
-   - **Data repo permission:** *Contents: Read and write*.
-   - **Code repos (optional, for live PR and CI status):** *Pull requests*, *Issues*, *Commit statuses* and *Checks*, all read-only.
-3. Open the app, enter `owner/data-repo` and the token.
+### Step 1: Create a Data Repository
+1. Go to GitHub and create a **new, empty, private repository** (e.g., `railbook-data`).
 
-The token only ever goes to `api.github.com`. With "Stay signed in" on, it is kept in this browser's localStorage; with it off, it lives in sessionStorage and disappears with the tab. Anyone with access to the browser profile can read it, so use a token scoped to just these repos and set an expiry.
+### Step 2: Generate a Fine-Grained Token
+1. Open [GitHub Fine-Grained Personal Access Tokens](https://github.com/settings/personal-access-tokens/new).
+2. Give the token a name, set an expiration date, and configure access:
+   * **Repository access:** Select **Only select repositories**, then choose your new data repo (plus any code repos you want to link to tasks).
+   * **Permissions (Data Repo):** Set **Contents** to `Read and write`.
+   * **Permissions (Code Repos — Optional):** For live PR and CI status badges, set **Pull requests**, **Issues**, **Commit statuses**, and **Checks** to `Read-only`.
+3. Click **Generate token** and copy it.
 
-## How saving works
+### Step 3: Connect
+Open Railbook, enter `your-username/railbook-data`, and paste your token.
 
-- Every edit is stored immediately on the device (localStorage). The app works offline.
-- Nothing is sent to GitHub until you press **Save** or **Ctrl/⌘ + S**. One save is one commit, with a message like `railbook: Project: +2 tasks, 1 done`.
-- If you try to close or reload the tab with unsaved changes, the browser shows its "Leave site?" prompt. Browsers do not allow a custom Save button in that prompt, so use the Save button first.
-- If another device saved in between, Railbook merges the two versions task by task before committing. If the same task was edited in both places, the more recent edit wins.
+> [!NOTE]
+> **Security:** Your token is only ever sent directly to `api.github.com`. Enabling *"Stay signed in"* stores it in `localStorage`; leaving it unchecked stores it in `sessionStorage` (cleared when the tab closes).
 
-Data layout in the data repo:
+---
 
-```
-railbook/index.json            table order
-railbook/tables/<id>.json      one file per table: nodes, tasks, notes, links
-```
+## Quick Capture & Commands
 
-The files are plain JSON, so history, diffs and restores work with normal git tools.
+Type directly into the capture bar to add tasks. Anything without a prefix becomes the task title.
 
-## Concepts
-
-- **Table**: a project. Each table has its own tasks, nodes, and code repos.
-- **Node**: a tag-like group, such as `auth` or `infra`. Nodes can be connected to each other, and filtering by a node can include the nodes connected to it.
-- **Task**: has an ID (`T-12`), status (to do, doing, done), due date, nodes, a Markdown description with checklists and code, quick notes, blockers and GitHub links.
-- **Progress**: a task's progress comes from its checklist, or its status if it has none. A node's progress is the share of its tasks that are done.
-
-### Views
-
-Today (Doing, overdue, due today), Upcoming (due later), Backlog (no date, not started), Blocked, All open, Done, and Nodes.
-
-**All open** is grouped by due date (Overdue, Today, Next 7 days, Later, No due date). A task that waits for another sits directly under the task that blocks it, joined by a line, so a chain such as build, test, release reads top to bottom. A chain is placed where its earliest due date falls.
-
-**Nodes** shows how nodes connect. Drag a node to move it (or focus it and use the arrow keys; Shift moves further). Positions are saved with the table, and **Reset layout** puts them back in a circle.
-
-**Search** looks at every task in the table, finished ones too, and at titles, descriptions, comments, node names, due dates and GitHub links. It ignores the current view and node filter, so you can find a task from anywhere.
-
-### Quick capture
-
-```
+```text
 Fix login redirect #auth @tomorrow ^T-12 !
-```
-
-| Prefix | Meaning |
-| --- | --- |
-| `#name` | put the task in a node (created if new) |
-| `@date` | due date: `@today` `@tomorrow` `@mon` `@+3d` `@+2w` `@12-24` `@2026-12-24` |
-| `^T-12` | waits for task 12 (also `^12`) |
-| `^^` | waits for the task created just before this one |
-| `!` | start right away (Doing) |
-| `*30` | make 30 copies (up to 200) |
-| `~daily` | with `*N`: copies get consecutive due dates. Also `~weekdays` `~weekly` `~monthly` |
-| `{n}` | in the title: replaced by the copy number |
-
-Anything that is not a prefix stays in the title. Pasting several lines into the capture bar adds one task per line.
-
-### Repeat tasks
-
-Need 30 of the same task? Either type it once with `*30`:
 
 ```
-Daily review #ops *30 ~daily @today
-```
 
-which creates `Daily review (1/30)` to `(30/30)`, due on 30 consecutive days, with new T-numbers. Or open any task and press `r` (or **Repeat**) to copy it: the copies get the same description and nodes, checklists start unticked, and comments and GitHub links are not copied. The dialog previews every copy before you add it.
+| Prefix | Action | Examples |
+| --- | --- | --- |
+| `#name` | Assign to a node/tag (auto-created if new) | `#auth`, `#infra` |
+| `@date` | Set due date | `@today`, `@tomorrow`, `@mon`, `@+3d`, `@+2w`, `@12-24`, `@2026-12-24` |
+| `^T-12` | Set blocker (waits for task 12) | `^T-12`, `^12` |
+| `^^` | Chain blocker (waits for the task right above it) | `^^` |
+| `!` | Start immediately (sets status to **Doing**) | `!` |
+| `*N` | Repeat task $N$ times (up to 200) | `*30` |
+| `~freq` | Space out `*N` copies consecutively (requires `@date`) | `~daily`, `~weekdays`, `~weekly`, `~monthly` |
+| `{n}` | Insert copy index into title | `"Day {n}"` $\rightarrow$ `Day 1`, `Day 2` |
 
-Copies are independent by default. To lock them in order, tick **Lock them in order** in the dialog, or add `^^` to the capture line: each copy then waits for the one before it, and the first waits for the task before it (the source task, or the newest task).
+### Repeating Tasks
 
-### Bulk add
+Use `*N` in the capture bar (e.g., `Daily review #ops *30 ~daily @today`) or press `r` on an existing task to duplicate it. Copies inherit descriptions and nodes, reset checklists, and strip comments/links. Add `^^` (or toggle **Lock them in order**) to make each copy block the next.
 
-**Bulk add tasks** (in the table menu, or the button in the capture bar) takes one task per line in the same syntax. Lines indented under a task become its Markdown description, and each line can use `^^` to wait for the line above it:
+### Bulk Add
 
-```
+Open **Bulk add tasks** from the table menu or capture bar to paste multiple lines at once. Indent lines by two spaces to attach Markdown descriptions or checklists:
+
+```text
 Set up CI #infra @tomorrow !
   - [ ] pick a runner
   - [ ] cache dependencies
 Ship the login page #app @2026-12-24 ^^
 Daily review #ops *14 ~weekdays @monday
+
 ```
 
-## Prefix summary for an AI chatbot
+---
 
-Copy everything in the box, paste it into a chatbot, and describe your project after "My project:". Paste the answer into **Bulk add**. The same text is behind **Copy instructions for a chatbot** in the Bulk add dialog.
+## AI Prompt Template
+
+Paste this prompt into any AI chatbot, describe your project at the bottom, and paste the output directly into Railbook's **Bulk add** dialog (also available via **Copy instructions for a chatbot** in the app):
 
 ```text
 You help me write task lists for Railbook, a to-do app. Reply with a plain-text list that I can paste into Railbook's "Bulk add". Rules:
@@ -128,21 +100,15 @@ Daily review #ops *14 ~weekdays @monday
   - [ ] plan the day
 
 My project:
-```
-
-### GitHub links
-
-Paste a PR, issue, commit or branch URL on a task to see its state (open, merged, draft), checks, and branch status. Add code repos in **Table settings** and Railbook also looks through recent PRs, branches and commits for the task's ID (for example a branch named `t-12-fix-login`) and offers to link them. Task panels have buttons to copy a branch name and a `T-12:` commit prefix. When a linked PR is merged, the task offers a one-click Mark done.
-
-## Keyboard shortcuts
-
-Press `?` in the app for the full list. Main ones: `c` capture, `/` search, `g` then `t u b l a d n` to switch view, `j` `k` to move, `Enter` to open, `x` to complete, `s` to cycle status, `e` to edit the description, `r` to repeat, `t m w 0` to set the due date, `Ctrl/⌘ S` to save.
-
-## Develop
 
 ```
-npm install
-npm run dev        # local dev server
-npm test           # unit tests for parsing, merging, dependencies, views
-npm run build      # type-check and build into dist/
-```
+
+---
+
+## GitHub Integration & Shortcuts
+
+* **GitHub Links:** Paste any PR, issue, commit, or branch URL into a task to track live status and CI checks. Configure code repositories in **Table settings** to auto-detect branches/commits matching task IDs (e.g., `t-12-fix-login`) and enable one-click completion when PRs merge.
+* **Keyboard Shortcuts** *(press `?` in-app for all)*:
+* **Navigation:** `c` Capture · `/` Search · `g` + `t u b l a d n` Switch view
+* **Task Actions:** `j` / `k` Move · `Enter` Open · `x` Complete · `s` Cycle status · `e` Edit description · `r` Repeat · `t m w 0` Set due date
+* **Sync:** `Ctrl/⌘ + S` Save to GitHub
