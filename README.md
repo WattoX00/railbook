@@ -92,15 +92,14 @@ You help me write task lists for Railbook, a to-do app. Reply with a plain-text 
 
 Example:
 Set up CI #infra @tomorrow !
-  - [ ] pick a runner
-  - [ ] cache dependencies
+- [ ] pick a runner
+- [ ] cache dependencies
 Ship the login page #app @2026-12-24 ^^
 Daily review #ops *14 ~weekdays @monday
-  - [ ] check inbox
-  - [ ] plan the day
+- [ ] check inbox
+- [ ] plan the day
 
 My project:
-
 ```
 
 ---
