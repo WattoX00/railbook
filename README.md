@@ -1,7 +1,10 @@
-# Railbook
-A local-first developer to-do list that lives in your browser and syncs to a private GitHub repository. Built as a static site (Vite, React, TypeScript) ready for GitHub Pages.
+# [Railbook](https://wattox00.github.io/railbook/)
 
 [![Live Site](https://img.shields.io/badge/live-wattox00.github.io%2Frailbook-38bdf8?style=for-the-badge)](https://wattox00.github.io/railbook)
+[![License](https://img.shields.io/github/license/wattox00/railbook?style=for-the-badge)](https://github.com/WattoX00/railbook/blob/main/LICENSE)
+![Deploy](https://img.shields.io/github/actions/workflow/status/WattoX00/railbook/deploy.yml?style=for-the-badge&label=deploy)
+
+A local-first developer to-do list that lives in your browser and syncs to a private GitHub repository. Built as a static site (Vite, React, TypeScript) ready for GitHub Pages.
 
 > [!IMPORTANT]
 > **Manual Saving Required:** Edits save locally to your browser immediately (allowing offline use), **but nothing syncs to GitHub until you press Save or `Ctrl/⌘ + S`.** Always save before closing your tab. (If multiple devices save out of sync, Railbook automatically merges changes task-by-task, with the newest edit winning.)
